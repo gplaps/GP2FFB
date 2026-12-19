@@ -1,4 +1,4 @@
-# FFB for x86GP2 – BETA 0.4.4
+# FFB for x86GP2 – BETA 0.5.0
 **USE AT YOUR OWN RISK**
 
 This is a custom Force Feedback application for the classic racing simulator **Grand Prix II** by Microprose, and specifically the x86 version update from hatcher:
@@ -26,28 +26,24 @@ I’ve been using it without issues on my own hardware, but your mileage may var
 
 1. **Download** the app. Get the latest version from Releases: https://github.com/gplaps/GP2FFB/releases
 2. **Install VC++ Redistributable** from Microsoft if not already installed: https://aka.ms/vs/17/release/vc_redist.x86.exe
-3. **Open `ffb.ini`** and edit the following:
-    - `Device` — Must match your device name **exactly** as seen in Windows "Game Controllers".
-    - `Force` — Controls force scale (default is 25%).  
-      **Be careful** — although the code limits input, always test with low force first.
-
-4. Launch the game and then **Run the app**.  
-   After a moment, the window should begin showing telemetry.
-
-> You may need to run the app in **Admin mode** so it can access GP2’s memory.
+3. **Start the App** - Configure your settings by selecting your wheel, the Force Feedback Mode tweaking the sliders
+4. Click **Start FFB** in the top right, once the game starts it should connect and give you ffb!
 
 ---
 
 ## Changing Settings
 
-You can close the app, edit `ffb.ini`, and reopen it while x86GP2 is still running.  
-To avoid sudden force application, **pause the game first** before restarting the app.
+You can change settings as you play without restarting the app/game. Settings changes will be saved to the ffb.ini
 
 ---
 
 ## Version History
 
 ### Betas
+**0.5.0 (2026-12-18)** 
+- Rewrote the front-end of the app and added a GUI to make configuration way easier!
+- Added new logic which better interprets the front wheel forces. This force is called "New Feel" and can be selected as a Force Mode on the main app. I kept the old force in case someone likes it as 'Classic', but I think everyone will like the New Feel much much more!
+
 **0.4.4 (2025-09-05)** 
 - Updated Lateral force logic to remove some spikes. This has greatly increased the 'smoothness' of the FFB and removed a lot of the erratic behavior from earlier versions.
 
