@@ -1,6 +1,7 @@
 ﻿#include "constant_force.h"
 #include <iostream>
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <numeric>
 
@@ -27,6 +28,152 @@ extern int g_currentFFBForce;
 extern int g_currentFrontLoad;
 
 
+// === Shared by ICR2 Style and Modern ===
+
+// Not on kerbs, grass etc.
+static bool IsOnAsphalt(const RawTelemetry& current) {
+    return current.gp2_surfaceType_lf == 0 && current.gp2_surfaceType_rf == 0;
+}
+
+// One front tire braking harder than the other pulls the wheel to that side
+static double CalculateBrakingPull(const RawTelemetry& current,
+    const CalculatedVehicleDynamics& vehicleDynamics,
+    double scale) {
+
+    // Not over kerbs or grass. One front wheel is often in the air there, so the other one does
+    // all the braking and would yank the wheel
+    if (!IsOnAsphalt(current)) return 0.0;
+    return (vehicleDynamics.frontRightRealLong_N - vehicleDynamics.frontLeftRealLong_N) * scale;
+}
+
+// GP2 still has tire forces when the car is standing still, fade them out between 15 and 3 kph
+static double LowSpeedFade(double gp2_speedKmh) {
+    return std::clamp((gp2_speedKmh - 3.0) / 12.0, 0.0, 1.0);
+}
+
+// Deadzone: remove the bottom X% and stretch the rest so the top end stays the same
+static double ApplyDeadzone(double forceMagnitude, double maxForce, double deadzoneForceScale) {
+    if (deadzoneForceScale <= 0.0) return forceMagnitude;
+    double deadzoneThreshold = maxForce * (std::min)(deadzoneForceScale, 0.99);
+    return (forceMagnitude <= deadzoneThreshold) ? 0.0
+        : (forceMagnitude - deadzoneThreshold) / (maxForce - deadzoneThreshold) * maxForce;
+}
+
+// Round off the hits from kerbs. GP2 throws the front wheels in the air over the high ones and lands them
+// with full force a moment later. Only around kerbs, limiting it all the time makes the wheel swing more.
+static double RoundOffKerbHits(double force, const RawTelemetry& current) {
+    const double MAX_CHANGE = 1500.0;   // per frame, so zero to full force takes at least 0.1 seconds
+    const int KERB_FRAMES = 30;         // stays on for half a second after the kerb to catch the landing
+    static double lastForce = 0.0;
+    static int framesSinceKerb = KERB_FRAMES;
+    framesSinceKerb = IsOnAsphalt(current) ? (std::min)(framesSinceKerb + 1, KERB_FRAMES) : 0;
+    if (framesSinceKerb < KERB_FRAMES) {
+        force = std::clamp(force, lastForce - MAX_CHANGE, lastForce + MAX_CHANGE);
+    }
+    lastForce = force;
+    return force;
+}
+
+
+// === ICR2 Style ===
+// The same maths the Papy app uses for ICR2, fed with GP2's numbers.
+//
+// The big difference to Classic is that both front tires are simply added together. That is also how
+// GP2 itself turns the car, so it is the real steering load:
+//  - Classic uses |left| - |right|. Near the center both tires pull the same way and about equally hard,
+//    so they cancel out and the wheel goes dead.
+//  - Over a kerb the inside tire suddenly gets loaded up, |left| - |right| shrinks or even changes side and
+//    the wheel pulls the wrong way. The sum can't do that, so there is no kerb workaround in here.
+//  - Classic's braking part is made from tire slip instead of force, which explodes when the car slides
+//    over a kerb. This one uses the real braking force.
+static double CalculateIcr2StyleForce(const RawTelemetry& current,
+    const CalculatedVehicleDynamics& vehicleDynamics,
+    double deadzoneForceScale,
+    double brakingForceScale) {
+
+    // Curve Parameters
+    // Same idea as ICR2's curve (1200N -> 2500, 16000N -> 9500), tuned so corners weigh about the same as in Classic.
+    // GP2's front tires bite a lot harder around the center than ICR2's. With ICR2's own numbers the wheel starts
+    // ping-ponging on the straights, so be careful when lowering STEEP_THRESHOLD to get an even heavier center.
+    const double STEEP_THRESHOLD = 5000.0;      // Switch point
+    const double STEEP_FORCE_TARGET = 2500.0;   // Force at switch point
+    const double GENTLE_LOAD_TARGET = 24000.0;  // High load point
+    const double GENTLE_FORCE_TARGET = 9500.0;  // Force at high load
+
+    // (ICR2 uses 4.0 here, but GP2's braking forces are as big as its cornering forces)
+    const double LONG_SCALE = 2.0;
+
+    double frontTireLoadSum = (vehicleDynamics.frontLeftForce_N + vehicleDynamics.frontRightForce_N)
+        + CalculateBrakingPull(current, vehicleDynamics, LONG_SCALE * (brakingForceScale / 100));
+    frontTireLoadSum *= LowSpeedFade(current.gp2_speedKmh);
+
+    double frontTireLoadMagnitude = std::abs(frontTireLoadSum);
+    g_currentFrontLoad = static_cast<int>(frontTireLoadMagnitude);
+
+    double forceMagnitude;
+    if (frontTireLoadMagnitude <= STEEP_THRESHOLD) {
+        forceMagnitude = frontTireLoadMagnitude * (STEEP_FORCE_TARGET / STEEP_THRESHOLD);
+    }
+    else {
+        double gentleSlope = (GENTLE_FORCE_TARGET - STEEP_FORCE_TARGET) / (GENTLE_LOAD_TARGET - STEEP_THRESHOLD);
+        forceMagnitude = STEEP_FORCE_TARGET + (frontTireLoadMagnitude - STEEP_THRESHOLD) * gentleSlope;
+    }
+    forceMagnitude = (std::min)(forceMagnitude, GENTLE_FORCE_TARGET);
+    forceMagnitude = ApplyDeadzone(forceMagnitude, GENTLE_FORCE_TARGET, deadzoneForceScale);
+
+    return RoundOffKerbHits((frontTireLoadSum >= 0) ? forceMagnitude : -forceMagnitude, current);
+}
+
+
+// === Modern sim style ===
+// Current sims don't send the sideways force of the front tires itself, but the torque it puts on the steering.
+//
+// That force acts a little behind the middle of the tire, and this small lever (the "trail") is what straightens
+// the wheel. Getting close to the limit the tire starts to slide from the back, the lever shrinks and the wheel
+// goes light even though the tire still pushes just as hard. That is the warning before the front washes out.
+static double CalculateModernForce(const RawTelemetry& current,
+    const CalculatedVehicleDynamics& vehicleDynamics,
+    double deadzoneForceScale,
+    double brakingForceScale) {
+
+    // How heavy the wheel is. This is the same center weight as ICR2 style, with more the wheel starts ping-ponging
+    // on the straights
+    const double FORCE_PER_N = 0.5;
+    // Part of the lever comes from the caster of the front suspension and doesn't care about grip, so the wheel
+    // never goes completely dead. Lower = goes lighter at the limit
+    const double CASTER_SHARE = 0.25;
+    // How fast the rest of the lever shrinks: 30% left at the limit, gone when the tire is well past it.
+    // Together this makes the wheel about a quarter lighter at the limit and more than half once it slides
+    const double TRAIL_FADE = 1.27;
+    // Braking works on a shorter lever than the sideways force, so it gets half of what ICR2 style uses
+    const double BRAKING_LEVER = 1.0;
+    const double MAX_FORCE = 10000.0;
+    const double SOFT_LIMIT = 7000.0;
+
+    auto lever = [&](double gripUsed) {
+        double trail = (std::max)(std::cos(gripUsed * TRAIL_FADE), 0.0);
+        return CASTER_SHARE + (1.0 - CASTER_SHARE) * trail;
+    };
+
+    double steeringTorque = vehicleDynamics.frontLeftForce_N * lever(vehicleDynamics.frontLeftGripUsed)
+        + vehicleDynamics.frontRightForce_N * lever(vehicleDynamics.frontRightGripUsed)
+        + CalculateBrakingPull(current, vehicleDynamics, BRAKING_LEVER * (brakingForceScale / 100));
+    steeringTorque *= LowSpeedFade(current.gp2_speedKmh);
+    g_currentFrontLoad = static_cast<int>(std::abs(steeringTorque));
+
+    // Straight line from torque to force, no curve needed. The tires already do that themselves.
+    // Only the top gets squeezed together instead of cut off, so really fast corners can still go light
+    double forceMagnitude = std::abs(steeringTorque) * FORCE_PER_N;
+    if (forceMagnitude > SOFT_LIMIT) {
+        double room = MAX_FORCE - SOFT_LIMIT;
+        forceMagnitude = SOFT_LIMIT + room * std::tanh((forceMagnitude - SOFT_LIMIT) / room);
+    }
+    forceMagnitude = ApplyDeadzone(forceMagnitude, MAX_FORCE, deadzoneForceScale);
+
+    return RoundOffKerbHits((steeringTorque >= 0) ? forceMagnitude : -forceMagnitude, current);
+}
+
+
 void ApplyConstantForceEffect(const RawTelemetry& current,
     const CalculatedVehicleDynamics& vehicleDynamics,
     double gp2_speedKmh,
@@ -39,7 +186,8 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
     double constantForceScale,
     double vibrationForceScale,
     double brakingForceScale,
-    double weightForceScale
+    double weightForceScale,
+    ForceMode forceMode
 ) {
 
     if (!constantForceEffect) return;
@@ -81,7 +229,8 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
         return;
     }
 
-    bool isInactive = (!current.gp2_isInRace || current.gp2_isPaused || current.gp2_isReplay || current.gp2_isX86MenuOn);
+    // isPlayer is off when watching another car, the tire forces are from that car then
+    bool isInactive = (!current.gp2_isInRace || !current.gp2_isPlayer || current.gp2_isPaused || current.gp2_isReplay || current.gp2_isX86MenuOn);
 
     if (isInactive) {
         if (!lastInactiveState) { // Only log when transitioning to inactive
@@ -104,6 +253,7 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
 
     // If paused, send zero force and return
     if (isPaused) {
+        g_currentFFBForce = 0;
         if (!pauseForceSet) {
             DICONSTANTFORCE cf = { 0 };
             DIEFFECT eff = {};
@@ -217,6 +367,8 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
 // Get the sum with signs preserved
     //double frontTireLoadSum = vehicleDynamics.frontLeftForce_N + vehicleDynamics.frontRightForce_N; //original lat forces only
 
+    // gp2_magLong turned out to be how much the tire is slipping and not a force, see telemetry_reader.cpp.
+    // Left alone because it is part of how Classic feels
     double longScaler = 15 * (brakingForceScale/100);
 
     double frontTireLongSum = (vehicleDynamics.frontRightLong_N - vehicleDynamics.frontLeftLong_N) * longScaler;
@@ -459,8 +611,8 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
 
     // Apply proportional deadzone
     if (deadzoneForceScale > 0.0) {
-        // Convert deadzoneForceScale (0-100) to percentage (0.0-1.0)
-        double deadzonePercentage = deadzoneForceScale / 100.0;
+        // deadzoneForceScale is already 0.0-1.0 here (dividing by 100 again made the setting do nothing)
+        double deadzonePercentage = (std::min)(deadzoneForceScale, 0.99);
 
         // Calculate deadzone threshold using magnitude
         double maxPossibleForce = 10000; // ~10200
@@ -504,8 +656,14 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
     force = blend * centeringForce + force;
 */
 
-       
- 
+    // The other modes swap in their own force here. Classic still gets calculated above so its smoothing
+    // stays up to date and you can switch between them while driving.
+    if (forceMode == ForceMode::Icr2Style) {
+        force = CalculateIcr2StyleForce(current, vehicleDynamics, deadzoneForceScale, brakingForceScale);
+    }
+    else if (forceMode == ForceMode::Modern) {
+        force = CalculateModernForce(current, vehicleDynamics, deadzoneForceScale, brakingForceScale);
+    }
 
     // Cap maximum force magnitude while preserving sign
     if (std::abs(force) > 10000.0) {
@@ -739,7 +897,17 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
             L", FR: " + std::to_wstring(vehicleDynamics.frontRightForce_N) +
             L", Total: " + std::to_wstring(frontTireLoad) +
             L", atan_input: " + std::to_wstring(frontTireLoad * 1.0e-4) +
-            L", atan_result: " + std::to_wstring(atan(frontTireLoad * 1.0e-4)));
+            L", atan_result: " + std::to_wstring(atan(frontTireLoad * 1.0e-4)) +
+            L", Speed: " + std::to_wstring(gp2_speedKmh) +
+            L", Wheel: " + std::to_wstring(current.gp2_stWheelAngle) +
+            L", LongL: " + std::to_wstring(vehicleDynamics.frontLeftRealLong_N) +
+            L", LongR: " + std::to_wstring(vehicleDynamics.frontRightRealLong_N) +
+            L", SurfL: " + std::to_wstring(static_cast<int>(current.gp2_surfaceType_lf)) +
+            L", SurfR: " + std::to_wstring(static_cast<int>(current.gp2_surfaceType_rf)) +
+            L", GripL: " + std::to_wstring(vehicleDynamics.frontLeftGripUsed) +
+            L", GripR: " + std::to_wstring(vehicleDynamics.frontRightGripUsed) +
+            L", Mode: " + GetForceModeLabel(forceMode) +
+            L", Output: " + std::to_wstring(signedMagnitude));
     }
     debugCounter++;
 

@@ -3,6 +3,7 @@
 #include <iostream>
 #include "constant_force.h"
 #include "telemetry_reader.h"
+#include "settings.h"
 
 /*
  * Copyright 2025 gplaps
@@ -37,6 +38,9 @@ std::wstring targetWeightScale;
 std::wstring targetDamperEnabled;
 std::wstring targetDamperScale;
 std::wstring targetSpringEnabled;
+std::wstring targetTelemetryEnabled;
+std::wstring targetLogEnabled;
+std::wstring targetForceMode;
 
 //device id from game
 int g_gameDeviceID = -1;
@@ -47,49 +51,60 @@ void UpdateGameDeviceID(int deviceID) {
 }
 
 
-
 IDirectInputDevice8* matchedDevice = nullptr;
 LPDIRECTINPUT8 directInput = nullptr;
 
-// Device lists for better error messages
-BOOL CALLBACK ListDevicesCallback(const DIDEVICEINSTANCE* pdidInstance, VOID* pContext) {
-    int* index = static_cast<int*>(pContext);
-    std::wstring deviceName = pdidInstance->tszProductName;
-    LogMessage(L"[INFO] Available device " + std::to_wstring(*index) + L": " + deviceName);
-    (*index)++;
+GUID matchedDeviceGuid = {};
+
+// Collect attached game controllers into a list (index order = Game Controllers order)
+static BOOL CALLBACK CollectDevicesCallback(const DIDEVICEINSTANCE* pdidInstance, VOID* pContext) {
+    auto* list = static_cast<std::vector<ControllerInfo>*>(pContext);
+    ControllerInfo info;
+    info.name = pdidInstance->tszProductName;
+    info.guid = pdidInstance->guidInstance;
+    list->push_back(info);
     return DIENUM_CONTINUE;
 }
 
+std::vector<ControllerInfo> EnumerateControllers(LPDIRECTINPUT8 di) {
+    std::vector<ControllerInfo> all;
+    if (!di) return all;
+    di->EnumDevices(DI8DEVCLASS_GAMECTRL, CollectDevicesCallback, &all, DIEDFL_ATTACHEDONLY);
+
+    // Second pass to flag which ones can do force feedback
+    std::vector<ControllerInfo> ffb;
+    di->EnumDevices(DI8DEVCLASS_GAMECTRL, CollectDevicesCallback, &ffb, DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
+    for (auto& d : all) {
+        for (const auto& f : ffb) {
+            if (IsEqualGUID(d.guid, f.guid)) { d.hasFFB = true; break; }
+        }
+    }
+    return all;
+}
+
+// Device lists for better error messages
 void ListAvailableDevices() {
     if (directInput) {
-        int index = 1;
         LogMessage(L"[INFO] Enumerating available game controllers:");
-        HRESULT hr = directInput->EnumDevices(DI8DEVCLASS_GAMECTRL, ListDevicesCallback, &index, DIEDFL_ATTACHEDONLY);
-        if (FAILED(hr)) {
-            LogMessage(L"[ERROR] Failed to enumerate devices: 0x" + std::to_wstring(hr));
+        auto list = EnumerateControllers(directInput);
+        for (size_t i = 0; i < list.size(); ++i) {
+            LogMessage(L"[INFO] Available device " + std::to_wstring(i + 1) + L": " + list[i].name +
+                (list[i].hasFFB ? L"" : L" (no force feedback)"));
         }
-        else {
-            LogMessage(L"[INFO] Device enumeration complete");
-        }
+        LogMessage(L"[INFO] Device enumeration complete");
     }
     else {
         LogMessage(L"[ERROR] DirectInput not initialized, cannot list devices");
     }
 }
 
-BOOL CALLBACK ConsoleListDevicesCallback(const DIDEVICEINSTANCE* pdidInstance, VOID* pContext) {
-    int* index = static_cast<int*>(pContext);
-    std::wstring deviceName = pdidInstance->tszProductName;
-    std::wcout << L"  " << *index << L": " << deviceName << std::endl;
-    (*index)++;
-    return DIENUM_CONTINUE;
-}
-
 void ShowAvailableDevicesOnConsole() {
     if (directInput) {
-        int index = 1;
         std::wcout << L"Available devices:" << std::endl;
-        directInput->EnumDevices(DI8DEVCLASS_GAMECTRL, ConsoleListDevicesCallback, &index, DIEDFL_ATTACHEDONLY);
+        auto list = EnumerateControllers(directInput);
+        for (size_t i = 0; i < list.size(); ++i) {
+            std::wcout << L"  " << (i + 1) << L": " << list[i].name << std::endl;
+        }
         std::wcout << L"You can use either the device name or index number in your INI file." << std::endl;
     }
     else {
@@ -97,121 +112,66 @@ void ShowAvailableDevicesOnConsole() {
     }
 }
 
-
-BOOL CALLBACK EnumDevicesCallback(const DIDEVICEINSTANCE* pdidInstance, VOID* pContext) {
-    static int currentIndex = 1;
-    std::wstring deviceName = pdidInstance->tszProductName;
-
-    // First try exact name match
-    if (deviceName == targetDeviceName) {
-        LogMessage(L"[INFO] Found matching device by name: " + deviceName);
-        HRESULT hr = directInput->CreateDevice(pdidInstance->guidInstance, &matchedDevice, nullptr);
-        if (FAILED(hr)) {
-            LogMessage(L"[ERROR] Failed to create device: 0x" + std::to_wstring(hr));
-            currentIndex++;
-            return DIENUM_CONTINUE;
-        }
-        LogMessage(L"[INFO] Successfully created device interface");
-        currentIndex = 1;  // Reset for next time
-        return DIENUM_STOP;
-    }
-
-    // If name didn't match, check if targetDeviceName is a number (index)
-    try {
-        int targetIndex = std::stoi(targetDeviceName);
-        if (currentIndex == targetIndex) {
-            LogMessage(L"[INFO] Found matching device by index " + std::to_wstring(currentIndex) + L": " + deviceName);
-            HRESULT hr = directInput->CreateDevice(pdidInstance->guidInstance, &matchedDevice, nullptr);
-            if (FAILED(hr)) {
-                LogMessage(L"[ERROR] Failed to create device: 0x" + std::to_wstring(hr));
-                currentIndex++;
-                return DIENUM_CONTINUE;
-            }
-            LogMessage(L"[INFO] Successfully created device interface");
-            currentIndex = 1;  // Reset for next time
-            return DIENUM_STOP;
-        }
-    }
-    catch (const std::exception&) {
-        // targetDeviceName is not a valid number, that's fine
-        // We already tried name matching above
-    }
-
-    currentIndex++;
-    return DIENUM_CONTINUE;
-}
-
 // Search the ini file for settings and find what the user has set them to
+// (parsing now lives in settings.cpp so the GUI can share it)
 bool LoadFFBSettings(const std::wstring& filename) {
-    
-    targetWeightEnabled = L"false";
-    targetWeightScale = L"1.0";            
-    targetGameVersion = L"x86GP2";
-    
-    std::wifstream file(filename);
-    if (!file) return false;
-    std::wstring line;
-    while (std::getline(file, line)) {
-        if (line.rfind(L"Device: ", 0) == 0)
-            targetDeviceName = line.substr(8);
-
-        if (line.rfind(L"Force: ", 0) == 0)
-            targetForceSetting = line.substr(7);
-        else if (line.rfind(L"Deadzone: ", 0) == 0)
-            targetDeadzoneSetting = line.substr(10);
-        else if (line.rfind(L"Invert: ", 0) == 0)
-            targetInvertFFB = line.substr(8);
-        else if (line.rfind(L"Limit: ", 0) == 0)
-            targetLimitEnabled = line.substr(7);
-        else if (line.rfind(L"Constant: ", 0) == 0)
-            targetConstantEnabled = line.substr(10);
-        else if (line.rfind(L"Constant Scale: ", 0) == 0)
-            targetConstantScale = line.substr(16);
-        else if (line.rfind(L"Braking Scale: ", 0) == 0)
-            targetBrakingScale = line.substr(15);
-        else if (line.rfind(L"Vibration: ", 0) == 0)
-            targetVibrationEnabled = line.substr(11);
-        else if (line.rfind(L"Vibration Scale: ", 0) == 0)
-            targetVibrationScale = line.substr(17);
-        else if (line.rfind(L"Weight: ", 0) == 0)
-            targetWeightEnabled = line.substr(8);
-        else if (line.rfind(L"Weight Scale: ", 0) == 0)
-            targetWeightScale = line.substr(14);
-        else if (line.rfind(L"Damper: ", 0) == 0)
-            targetDamperEnabled = line.substr(8);
-        else if (line.rfind(L"Damper Scale: ", 0) == 0)
-            targetDamperScale = line.substr(14);
-        else if (line.rfind(L"Spring: ", 0) == 0)
-            targetSpringEnabled = line.substr(8);
-
-
-    }
+    FFBSettings s;
+    if (!LoadSettingsFile(filename, s)) return false;
+    SettingsToLegacyGlobals(s);
     return !targetDeviceName.empty();
 }
 
-// Kick-off DirectInput
-bool InitializeDevice() {
-    LogMessage(L"[INFO] Initializing DirectInput...");
+// Kick-off DirectInput and open the device named in targetDeviceName
+// (exact name first, otherwise a 1-based index like the console version)
+bool InitializeDevice(bool verbose) {
+    if (verbose) LogMessage(L"[INFO] Initializing DirectInput...");
 
-    HRESULT hr = DirectInput8Create(GetModuleHandle(NULL), DIRECTINPUT_VERSION, IID_IDirectInput8, (VOID**)&directInput, NULL);
-    if (FAILED(hr)) {
-        LogMessage(L"[ERROR] DirectInput8Create failed: 0x" + std::to_wstring(hr));
+    if (!directInput) {
+        HRESULT hr = DirectInput8Create(GetModuleHandle(NULL), DIRECTINPUT_VERSION, IID_IDirectInput8, (VOID**)&directInput, NULL);
+        if (FAILED(hr)) {
+            LogMessage(L"[ERROR] DirectInput8Create failed: 0x" + std::to_wstring(hr));
+            directInput = nullptr;
+            return false;
+        }
+    }
+
+    if (verbose) LogMessage(L"[INFO] Searching for device: " + targetDeviceName);
+    auto list = EnumerateControllers(directInput);
+
+    const ControllerInfo* chosen = nullptr;
+    for (const auto& d : list) {
+        if (d.name == targetDeviceName) { chosen = &d; break; }
+    }
+    if (!chosen) {
+        try {
+            size_t used = 0;
+            int targetIndex = std::stoi(targetDeviceName, &used);
+            if (used == targetDeviceName.size() && targetIndex >= 1 && targetIndex <= (int)list.size()) {
+                chosen = &list[targetIndex - 1];
+                if (verbose) LogMessage(L"[INFO] Found matching device by index " + std::to_wstring(targetIndex) + L": " + chosen->name);
+            }
+        }
+        catch (const std::exception&) {
+            // targetDeviceName is not a number, that's fine
+        }
+    }
+    else if (verbose) {
+        LogMessage(L"[INFO] Found matching device by name: " + chosen->name);
+    }
+
+    if (!chosen) {
+        if (verbose) LogMessage(L"[ERROR] Device not found: " + targetDeviceName);
         return false;
     }
 
-    LogMessage(L"[INFO] Searching for device: " + targetDeviceName);
-    hr = directInput->EnumDevices(DI8DEVCLASS_GAMECTRL, EnumDevicesCallback, NULL, DIEDFL_ATTACHEDONLY);
-
-    if (FAILED(hr)) {
-        LogMessage(L"[ERROR] EnumDevices failed: 0x" + std::to_wstring(hr));
+    HRESULT hr = directInput->CreateDevice(chosen->guid, &matchedDevice, nullptr);
+    if (FAILED(hr) || !matchedDevice) {
+        LogMessage(L"[ERROR] Failed to create device: 0x" + std::to_wstring(hr));
+        matchedDevice = nullptr;
         return false;
     }
+    matchedDeviceGuid = chosen->guid;
 
-    if (matchedDevice == nullptr) {
-        LogMessage(L"[ERROR] Device not found: " + targetDeviceName);
-        return false;
-    }
-
-    LogMessage(L"[INFO] Device initialization successful");
+    if (verbose) LogMessage(L"[INFO] Device initialization successful");
     return true;
 }

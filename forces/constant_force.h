@@ -3,6 +3,7 @@
 //#include "calculations/lateral_load.h"
 #include "calculations/vehicle_dynamics.h"
 #include "telemetry_reader.h"
+#include "settings.h"
 #include <dinput.h>
 #include <string>
 
@@ -23,5 +24,6 @@ void ApplyConstantForceEffect(const RawTelemetry& current,
     double constantForceScale,
     double vibrationForceScale,
     double brakingForceScale,
-    double weightForceScale
+    double weightForceScale,
+    ForceMode forceMode
 );

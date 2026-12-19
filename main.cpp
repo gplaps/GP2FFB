@@ -5,7 +5,7 @@
 // File: main.cpp
 
 /*
- * Copyright 2025 gplaps
+ * Copyright 2026 gplaps
  *
  * Licensed under the MIT License (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,9 +17,16 @@
  * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
  */
- 
+
+// How it starts:
+//   GP2FFB.exe              -> settings window (GUI)
+//   GP2FFB.exe --console    -> the classic console display, same as before
+//
+// The force feedback loop itself lives in engine.cpp and the window in gui.cpp
+
 
 // === Standard Library Includes ===
+#include <cstdio>
 #include <iostream>
 #include <iomanip>
 #include <thread>
@@ -35,24 +42,20 @@
 
 // === Windows & DirectInput ===
 #include <windows.h>
+#include <shellapi.h>
 #include <dinput.h>
 
 // === Project Includes ===
 #include "ffb_setup.h"
-#include "telemetry_reader.h"
-#include "calculations/vehicle_dynamics.h"
-#include "forces/constant_force.h"
-#include "forces/periodic_force.h"
-#include "forces/damper_effect.h"
-#include "forces/spring_effect.h"
+#include "settings.h"
+#include "engine.h"
+#include "gui.h"
 
 // Global timing buffers
 LARGE_INTEGER start, end, frequency;
-double printTime = 0.0, telemetryTime = 0.0, FFBTime = 0.0;
+double printTime = 0.0;
 
 #define PRINT_INTERVAL 66.68     // log timing ~15fps
-#define TELEMETRY_INTERVAL 16.67  // ~60 FPS telemetry
-#define FFB_INTERVAL 16.67        // ~60 FPS FFB
 
 double getPerformanceCounterTime() {
     QueryPerformanceCounter(&end);
@@ -63,121 +66,7 @@ double getPerformanceCounterTime() {
 std::mutex logMutex;
 std::deque<std::wstring> logLines;
 const size_t maxLogLines = 1000;  // Show last 1000 log lines
-
-// === Global Force Feedback Flags & States ===
-// I have 3 effects right now which all get calculated separately
-// I think probably all you need are these three to make good FFB
-
-// Constant force is the most in depth
-// Damper & Spring just use speed to do things
-bool enableRateLimit = false;
-bool enableConstantForce = false;
-bool enableWeightForce = false;
-bool enableVibrationForce = false;
-bool enableDamperEffect = false;
-bool enableSpringEffect = false;
-
-bool constantStarted = false;
-bool damperStarted = false;
-bool springStarted = false;
-
-// I think this is how we tell it these things are DirectInput stuff?
-IDirectInputEffect* constantForceEffect = nullptr;
-IDirectInputEffect* periodicVibrationEffect = nullptr;
-IDirectInputEffect* damperEffect = nullptr;
-IDirectInputEffect* springEffect = nullptr;
-
-DIJOYSTATE2 js; // No idea what this is
-
-
-// === Shared Telemetry Display Data ===
-struct TelemetryDisplayData {
-    //GP2
-    
-    double gp2_structSize = 0.0;
-    
-    double gp2_isInRace = 0.0;
-    double gp2_isPlayer = 0.0;
-    double gp2_isPaused = 0.0;
-    double gp2_isReplay = 0.0;
-    double gp2_isX86MenuOn = 0.0;
-    int gp2_deviceID = 0;
-
-    double gp2_speedKmh = 0.0;
-    double gp2_stWheelAngle = 0.0;
-    double gp2_tyreTurnAngle = 0.0;
-    double gp2_slipAngleFront = 0.0;
-    double gp2_slipAngleRear = 0.0;
-
-    float gp2_magLat_lf = 0.0;
-    float gp2_magLat_rf = 0.0;
-
-    float gp2_magLong_lf = 0.0;
-    float gp2_magLong_rf = 0.0;
-
-    double gp2_surfaceType_lf = 0.0;
-    double gp2_surfaceType_rf = 0.0;
-    double gp2_surfaceType_lr = 0.0;
-    double gp2_surfaceType_rr = 0.0;
-
-    double gp2_rideHeights_lf = 0.0;
-    double gp2_rideHeights_rf = 0.0;
-    double gp2_rideHeights_lr = 0.0;
-    double gp2_rideHeights_rr = 0.0;
-
-    double gp2_wheelSpin_13C_lf = 0.0;
-    double gp2_wheelSpin_13C_rf = 0.0;
-    double gp2_wheelSpin_13C_lr = 0.0;
-    double gp2_wheelSpin_13C_rr = 0.0;
-
-    double gp2_notOnDamper_lf = 0.0;
-    double gp2_notOnDamper_rf = 0.0;
-    double gp2_notOnDamper_lr = 0.0;
-    double gp2_notOnDamper_rr = 0.0;
-
-    double gp2_calc_248_lf = 0.0;
-    double gp2_calc_248_rf = 0.0;
-    double gp2_calc_248_lr = 0.0;
-    double gp2_calc_248_rr = 0.0;
-
-    double gp2_wheel_2AC_lf = 0.0;
-    double gp2_wheel_2AC_rf = 0.0;
-    double gp2_wheel_2AC_lr = 0.0;
-    double gp2_wheel_2AC_rr = 0.0;
-
-
-    
-
-    // Vehicle Dynamics calculated data
-    double vd_lateralG = 0.0;
-    double vd_frontLeftForce_N = 0.0;
-    double vd_frontRightForce_N = 0.0;
-    double vd_frontLeftLong_N = 0.0;
-    double vd_frontRightLong_N = 0.0;
-    int vd_directionVal = 0;
-    //double vd_yaw = 0.0;
-    double vd_slip = 0.0;
-    int vd_forceMagnitude = 0;
-
-    // Individual tire forces
-    double vd_force_lf = 0.0;
-    double vd_force_rf = 0.0;
-    double vd_force_lr = 0.0;
-    double vd_force_rr = 0.0;
-
-    // Aggregate forces
-    double vd_frontLateralForce = 0.0;
-    double vd_rearLateralForce = 0.0;
-    double vd_totalLateralForce = 0.0;
-    double vd_yawMoment = 0.0;
-};
-
-// === Shared Globals ===
-std::mutex displayMutex;
-TelemetryDisplayData displayData;
-std::atomic<double> currentSpeed = 0.0;
-int g_currentFFBForce = 0;
-int g_currentFrontLoad = 0;
+uint64_t logSequence = 0;         // total lines ever logged, lets the GUI fetch only new ones
 
 // Check Admin rights
 bool IsRunningAsAdmin() {
@@ -195,7 +84,7 @@ bool IsRunningAsAdmin() {
     return isAdmin == TRUE;
 }
 
-void RestartAsAdmin() {
+void RestartAsAdmin(const wchar_t* args) {
     // Get the current executable path
     wchar_t exePath[MAX_PATH];
     GetModuleFileNameW(NULL, exePath, MAX_PATH);
@@ -205,7 +94,7 @@ void RestartAsAdmin() {
         NULL,                    // Parent window
         L"runas",               // Operation (request admin)
         exePath,                // Program to run
-        NULL,                   // Command line arguments
+        args,                   // Command line arguments
         NULL,                   // Working directory
         SW_SHOWNORMAL           // Show window normally
     );
@@ -213,13 +102,7 @@ void RestartAsAdmin() {
     // Check if the restart was successful
     if ((intptr_t)result > 32) {
         // Success - the new admin instance is starting, exit this one
-        std::wcout << L"[INFO] Restarting with administrator privileges..." << std::endl;
         exit(0);
-    }
-    else {
-        // Failed - user probably clicked "No" on UAC prompt
-        std::wcout << L"[ERROR] Failed to restart as administrator." << std::endl;
-        std::wcout << L"[ERROR] Please right-click the program and select 'Run as administrator'" << std::endl;
     }
 }
 
@@ -338,16 +221,18 @@ void DisplayTelemetry(const TelemetryDisplayData& displayData, double masterForc
         };
 
     // Header section
-    std::wcout << padLine(L"GP2 FFB Program Version 0.4.4 BETA") << L"\n";
+    std::wcout << padLine(L"GP2 FFB Program Version 0.5.0 BETA") << L"\n";
     std::wcout << padLine(L"") << L"\n";
     std::wcout << padLine(L"Connected Device: " + targetDeviceName) << L"\n";
     std::wcout << padLine(L"Game: " + targetGameVersion) << L"\n";
 
     std::wostringstream ss;
     ss << std::fixed << std::setprecision(2);  // Set formatting for stringstream too
-    ss << L"Master Force Scale: " << masterForceValue << L"%";
+    ss << L"Master Force Scale: " << masterForceValue << L"%   Force Mode: " << targetForceMode;
     std::wcout << padLine(ss.str()) << L"\n";
     std::wcout << padLine(L"") << L"\n";  // Empty line
+
+    if (!enableTelemetryDisplay) return;
 
     // Raw data section
     std::wcout << padLine(L"      == Raw Data ==") << L"\n";
@@ -432,7 +317,12 @@ void DisplayTelemetry(const TelemetryDisplayData& displayData, double masterForc
     std::wcout << padLine(L"") << L"\n";
 
     ss.str(L""); ss.clear();
-    ss << std::setw(10) << L"Mag Long: " << static_cast<int>(displayData.vd_frontLeftLong_N) << L"           " << std::setw(10) << static_cast<int>(displayData.vd_frontRightLong_N);
+    ss << std::setw(10) << L"Mag Long: " << static_cast<int>(displayData.vd_frontLeftRealLong_N) << L"           " << std::setw(10) << static_cast<int>(displayData.vd_frontRightRealLong_N);
+    std::wcout << padLine(ss.str()) << L"\n";
+    std::wcout << padLine(L"") << L"\n";
+
+    ss.str(L""); ss.clear();
+    ss << std::setw(10) << L"Slip: " << static_cast<int>(displayData.vd_frontLeftLong_N) << L"           " << std::setw(10) << static_cast<int>(displayData.vd_frontRightLong_N);
     std::wcout << padLine(ss.str()) << L"\n";
     std::wcout << padLine(L"") << L"\n";
 
@@ -580,374 +470,69 @@ void DisplayTelemetry(const TelemetryDisplayData& displayData, double masterForc
 }
 
 // Logging stuff - Keeps messages for future debugging!
-// Write to log.txt
+// Write to ffblog.txt
 void LogMessage(const std::wstring& msg) {
     std::lock_guard<std::mutex> lock(logMutex);
 
-    // Add to in-memory deque for optional UI display (if needed)
+    // Add to in-memory deque for the GUI / console display
     logLines.push_back(msg);
     if (logLines.size() > maxLogLines)
         logLines.pop_front();
+    logSequence++;
 
-    // Append to log.txt
-    std::wofstream logFile("log.txt", std::ios::app);
-    if (logFile.is_open()) {
-        logFile << msg << std::endl;
-    }
-}
-
-// === Force Effect Creators ===
-void CreateConstantForceEffect(LPDIRECTINPUTDEVICE8 device) {
-    if (!device) return;
-
-    DICONSTANTFORCE cf = { 0 };
-
-    DIEFFECT eff = {};
-    eff.dwSize = sizeof(DIEFFECT);
-    eff.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
-    eff.dwDuration = INFINITE;
-    eff.dwGain = 10000;
-    eff.dwTriggerButton = DIEB_NOTRIGGER;
-    eff.cAxes = 1;
-    DWORD axes[1] = { DIJOFS_X };
-    LONG dir[1] = { 0 };
-    eff.rgdwAxes = axes;
-    eff.rglDirection = dir;
-    eff.cbTypeSpecificParams = sizeof(DICONSTANTFORCE);
-    eff.lpvTypeSpecificParams = &cf;
-
-    DIPROPRANGE diprg = {};
-    diprg.diph.dwSize = sizeof(DIPROPRANGE);
-    diprg.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-    diprg.diph.dwHow = DIPH_BYOFFSET;
-    diprg.diph.dwObj = DIJOFS_X;
-    diprg.lMin = -10000;
-    diprg.lMax = 10000;
-    matchedDevice->SetProperty(DIPROP_RANGE, &diprg.diph);
-
-    HRESULT hr = device->CreateEffect(GUID_ConstantForce, &eff, &constantForceEffect, nullptr);
-    if (FAILED(hr)) {
-        LogMessage(L"[ERROR] Failed to create constant force effect. HRESULT: 0x" + std::to_wstring(hr));
-    }
-    else {
-        LogMessage(L"[INFO] Initial constant force created");
-    }
-}
-
-void CreateDamperEffect(IDirectInputDevice8* device) {
-    if (!device) return;
-
-    DICONDITION condition = {};
-    condition.lOffset = 0;
-    condition.lPositiveCoefficient = 8000;
-    condition.lNegativeCoefficient = 8000;
-    condition.dwPositiveSaturation = 10000;
-    condition.dwNegativeSaturation = 10000;
-    condition.lDeadBand = 0;
-
-    DIEFFECT eff = {};
-    eff.dwSize = sizeof(DIEFFECT);
-    eff.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
-    eff.dwDuration = INFINITE;
-    eff.dwGain = 10000;
-    eff.dwTriggerButton = DIEB_NOTRIGGER;
-    eff.cAxes = 1;
-    DWORD axes[1] = { DIJOFS_X };
-    LONG dir[1] = { 0 };
-    eff.rgdwAxes = axes;
-    eff.rglDirection = dir;
-    eff.cbTypeSpecificParams = sizeof(DICONDITION);
-    eff.lpvTypeSpecificParams = &condition;
-
-    HRESULT hr = device->CreateEffect(GUID_Damper, &eff, &damperEffect, nullptr);
-    if (FAILED(hr) || !damperEffect) {
-        LogMessage(L"[ERROR] Failed to create damper effect. HRESULT: 0x" + std::to_wstring(hr));
-    }
-    else {
-        LogMessage(L"[INFO] Initial damper effect created");
-    }
-}
-
-void CreateSpringEffect(IDirectInputDevice8* device) {
-    if (!device) return;
-
-    DICONDITION condition = {};
-    condition.lOffset = 0;
-    condition.lPositiveCoefficient = 8000;
-    condition.lNegativeCoefficient = 8000;
-    condition.dwPositiveSaturation = 10000;
-    condition.dwNegativeSaturation = 10000;
-    condition.lDeadBand = 0;
-
-    DIEFFECT eff = {};
-    eff.dwSize = sizeof(DIEFFECT);
-    eff.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
-    eff.dwDuration = INFINITE;
-    eff.dwGain = 10000;
-    eff.dwTriggerButton = DIEB_NOTRIGGER;
-    eff.cAxes = 1;
-    DWORD axes[1] = { DIJOFS_X };
-    LONG dir[1] = { 0 };
-    eff.rgdwAxes = axes;
-    eff.rglDirection = dir;
-    eff.cbTypeSpecificParams = sizeof(DICONDITION);
-    eff.lpvTypeSpecificParams = &condition;
-
-    HRESULT hr = device->CreateEffect(GUID_Spring, &eff, &springEffect, nullptr);
-    if (FAILED(hr) || !springEffect) {
-        LogMessage(L"[ERROR] Failed to create spring effect. HRESULT: 0x" + std::to_wstring(hr));
-    }
-    else {
-        LogMessage(L"[INFO] Initial spring effect created");
-    }
-}
-
-// Loop which kicks stuff off and coordinates everything!
-void ProcessLoop() {
-   
-    //Get some data from RawTelemetry -> not 100% sure what this does
-    RawTelemetry current{};
-    RawTelemetry previousVD{};
-    bool firstReadingVD = true;
-
-    double previousDlong = 0.0;
-    int noMovementFrames = 0;
-    const int movementThreshold = 3;  // number of frames to consider "stopped"
-    bool effectPaused = false;
-
-    //Added for feedback skipping if stopped
-    RawTelemetry previousPos{};
-    bool firstPos = true;
-
-    static bool versionChecked = false;  // Only check once
-
-    while (true) {
-        double currentTime = getPerformanceCounterTime();
-
-        // Check to see if Telemetry is coming in, but if not then wait for it!
-        if (!ReadTelemetryData(current)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
+    // Append to ffblog.txt
+    if (enableLogFile) {
+        std::wofstream logFile("ffblog.txt", std::ios::app);
+        if (logFile.is_open()) {
+            logFile << msg << std::endl;
         }
-
-        static int versionCheckAttempts = 0;
-
-        if (!versionChecked) {
-            if (current.gp2_structSize == 0) {
-                // Game hasn't fully initialized yet, keep waiting
-                versionCheckAttempts++;
-                if (versionCheckAttempts % 100 == 0) { // Log every ~1.5 seconds at 60fps
-                    LogMessage(L"[INFO] Waiting for x86GP2 to initialize... (attempt " + std::to_wstring(versionCheckAttempts) + L")");
-                }
-                continue; // Skip to next loop iteration
-            }
-            else if (current.gp2_structSize != 2720) {
-                LogMessage(L"[ERROR] Wrong version of x86GP2 detected");
-                LogMessage(L"[ERROR] Expected struct size: 2720, Got: " + std::to_wstring(current.gp2_structSize));
-                LogMessage(L"[ERROR] This is the wrong version of x86GP2, please update and try again.");
-                std::cin.get();
-                exit(1);
-            }
-            else {
-                // Valid version detected
-                versionChecked = true;
-                LogMessage(L"[INFO] x86GP2 version check passed - struct size: " + std::to_wstring(current.gp2_structSize));
-                LogMessage(L"[INFO] Version check completed after " + std::to_wstring(versionCheckAttempts) + L" attempts");
-            }
-        }
-
-
-        if (currentTime >= FFBTime) {
-
-            if (firstPos) { previousPos = current; firstPos = false; }
-
-
-            // Start damper/spring effects once telemetry is valid
-            // Probably need to also figure out how to stop these when the game pauses
-            // Also need to maybe fade in and out the effects when waking/sleeping
-            if (!damperStarted && damperEffect && enableDamperEffect) {
-                damperEffect->Start(1, 0);
-                damperStarted = true;
-                LogMessage(L"[INFO] Damper effect started");
-            }
-
-            if (!springStarted && springEffect && enableSpringEffect) {
-                springEffect->Start(1, 0);
-                springStarted = true;
-                LogMessage(L"[INFO] Spring effect started");
-            }
-
-            // Master force scale -> Keeping Hands Safe
-            double masterForceValue = std::stod(targetForceSetting);
-            double masterForceScale = std::clamp(masterForceValue / 100.0, 0.0, 1.0);
-
-            double deadzoneForceValue = std::stod(targetDeadzoneSetting);
-            double deadzoneForceScale = std::clamp(deadzoneForceValue / 100.0, 0.0, 1.0);
-
-            double constantForceValue = std::stod(targetConstantScale);
-            double constantForceScale = std::clamp(constantForceValue / 100.0, 0.0, 1.0);
-
-            double vibrationForceValue = std::stod(targetVibrationScale);
-            double vibrationForceScale = std::clamp(vibrationForceValue / 100.0, 0.0, 1.0);
-
-            double brakingForceValue = std::stod(targetBrakingScale);
-            double brakingForceScale = brakingForceValue;
-
-            double weightForceValue = std::stod(targetWeightScale);
-            double weightForceScale = std::clamp(weightForceValue / 100.0, 0.0, 1.0);
-
-            double damperForceValue = std::stod(targetDamperScale);
-            double damperForceScale = std::clamp(damperForceValue / 100.0, 0.0, 1.0);
-
-            // Update Effects
-            if (damperEffect && enableDamperEffect)
-                UpdateDamperEffect(current.gp2_speedKmh, damperEffect, masterForceScale, damperForceScale);
-
-            if (springEffect && enableSpringEffect)
-                UpdateSpringEffect(springEffect, masterForceScale);
-
-
-            CalculatedVehicleDynamics vehicleDynamics{};
-            bool vehicleDynamicsValid = CalculateVehicleDynamics(current, previousVD, firstReadingVD, vehicleDynamics);
-
-
-        if (vehicleDynamicsValid) {
-            if (FAILED(matchedDevice->Poll())) {
-                    matchedDevice->Acquire();
-                    matchedDevice->Poll();
-                }
-                matchedDevice->GetDeviceState(sizeof(DIJOYSTATE2), &js);
-
-                // Start constant force once telemetry is valid 
-                if (enableConstantForce && constantForceEffect) {
-                    if (!constantStarted) {
-                        constantForceEffect->Start(1, 0);
-                        constantStarted = true;
-                        LogMessage(L"[INFO] Constant force started");
-                    }
-
-                    //This is what will add the "Constant Force" effect if all the calculations work. 
-                    // Probably could smooth all this out
-                    ApplyConstantForceEffect(current,
-                        vehicleDynamics, current.gp2_speedKmh, constantForceEffect, enableVibrationForce, enableWeightForce, enableRateLimit,
-                        masterForceScale, deadzoneForceScale,
-                        constantForceScale, vibrationForceScale, brakingForceScale, weightForceScale);
-
-                }
-
-                //create kerb effects
-                if (enableVibrationForce && periodicVibrationEffect) {
-                    ApplyPeriodicVibrationEffect(current, periodicVibrationEffect, enableVibrationForce, masterForceScale, vibrationForceScale);
-                }
-
-
-                //Setting variables for next update
-                currentSpeed = current.gp2_speedKmh;
-
-
-                // Update telemetry for display
-                {
-                    std::lock_guard<std::mutex> lock(displayMutex);
-
-                    //GP2 Telemetry
-
-                    displayData.gp2_isInRace = current.gp2_structSize;
-
-
-                    displayData.gp2_isInRace = current.gp2_isInRace;
-                    displayData.gp2_isPlayer = current.gp2_isPlayer;
-                    displayData.gp2_isPaused = current.gp2_isPaused;
-                    displayData.gp2_isReplay = current.gp2_isReplay;
-                    displayData.gp2_isX86MenuOn = current.gp2_isX86MenuOn;
-                    displayData.gp2_deviceID = current.gp2_deviceID;
-
-                    displayData.gp2_speedKmh = current.gp2_speedKmh;
-                    displayData.gp2_stWheelAngle = current.gp2_stWheelAngle;
-                    displayData.gp2_tyreTurnAngle = current.gp2_tyreTurnAngle;
-                    displayData.gp2_slipAngleFront = current.gp2_slipAngleFront;
-                    displayData.gp2_slipAngleRear = current.gp2_slipAngleRear;
-
-                    displayData.gp2_magLat_lf = current.gp2_magLat_lf;
-                    displayData.gp2_magLat_rf = current.gp2_magLat_rf;
-
-                    displayData.gp2_magLong_lf = current.gp2_magLong_lf;
-                    displayData.gp2_magLong_rf = current.gp2_magLong_rf;
-
-                    displayData.gp2_surfaceType_lf = current.gp2_surfaceType_lf;
-                    displayData.gp2_surfaceType_rf = current.gp2_surfaceType_rf;
-                    displayData.gp2_surfaceType_lr = current.gp2_surfaceType_lr;
-                    displayData.gp2_surfaceType_rr = current.gp2_surfaceType_rr;
-
-                    displayData.gp2_rideHeights_lf = current.gp2_rideHeights_lf;
-                    displayData.gp2_rideHeights_rf = current.gp2_rideHeights_rf;
-                    displayData.gp2_rideHeights_lr = current.gp2_rideHeights_lr;
-                    displayData.gp2_rideHeights_rr = current.gp2_rideHeights_rr;
-
-                    displayData.gp2_wheelSpin_13C_lf = current.gp2_wheelSpin_13C_lf;
-                    displayData.gp2_wheelSpin_13C_rf = current.gp2_wheelSpin_13C_rf;
-                    displayData.gp2_wheelSpin_13C_lr = current.gp2_wheelSpin_13C_lr;
-                    displayData.gp2_wheelSpin_13C_rr = current.gp2_wheelSpin_13C_rr;
-
-                    displayData.gp2_notOnDamper_lf = current.gp2_notOnDamper_lf;
-                    displayData.gp2_notOnDamper_rf = current.gp2_notOnDamper_rf;
-                    displayData.gp2_notOnDamper_lr = current.gp2_notOnDamper_lr;
-                    displayData.gp2_notOnDamper_rr = current.gp2_notOnDamper_rr;
-
-                    displayData.gp2_calc_248_lf = current.gp2_calc_248_lf;
-                    displayData.gp2_calc_248_rf = current.gp2_calc_248_rf;
-                    displayData.gp2_calc_248_lr = current.gp2_calc_248_lr;
-                    displayData.gp2_calc_248_rr = current.gp2_calc_248_rr;
-
-                    displayData.gp2_wheel_2AC_lf = current.gp2_wheel_2AC_lf;
-                    displayData.gp2_wheel_2AC_rf = current.gp2_wheel_2AC_rf;
-                    displayData.gp2_wheel_2AC_lr = current.gp2_wheel_2AC_lr;
-                    displayData.gp2_wheel_2AC_rr = current.gp2_wheel_2AC_rr;
-
-
-                    // NEW: Vehicle dynamics data (only update if calculation was successful)
-                    if (vehicleDynamicsValid) {
-                        displayData.vd_lateralG = vehicleDynamics.lateralG;
-                        displayData.vd_directionVal = vehicleDynamics.directionVal;
-                        displayData.vd_frontLeftForce_N = vehicleDynamics.frontLeftForce_N;
-                        displayData.vd_frontRightForce_N = vehicleDynamics.frontRightForce_N;
-                        displayData.vd_frontLeftLong_N = vehicleDynamics.frontLeftLong_N;
-                        displayData.vd_frontRightLong_N = vehicleDynamics.frontRightLong_N;
-                        //displayData.vd_yaw = vehicleDynamics.yaw;
-                        displayData.vd_slip = vehicleDynamics.slip;
-                        displayData.vd_forceMagnitude = vehicleDynamics.forceMagnitude;
-
-                        // Individual tire forces
-                        displayData.vd_force_lf = vehicleDynamics.force_lf;
-                        displayData.vd_force_rf = vehicleDynamics.force_rf;
-                        displayData.vd_force_lr = vehicleDynamics.force_lr;
-                        displayData.vd_force_rr = vehicleDynamics.force_rr;
-
-                        // Aggregate forces
-                        displayData.vd_frontLateralForce = vehicleDynamics.frontLateralForce;
-                        displayData.vd_rearLateralForce = vehicleDynamics.rearLateralForce;
-                        displayData.vd_totalLateralForce = vehicleDynamics.totalLateralForce;
-                        displayData.vd_yawMoment = vehicleDynamics.yawMoment;
-                    }
-                }
-            }
-            FFBTime += FFB_INTERVAL;
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
 
-// Where it all happens
-int main() {
-
-    //Check for libraries
-    HMODULE vcruntime = LoadLibrary(L"vcruntime140.dll");
-    if (!vcruntime) {
-        MessageBox(NULL, L"Missing Visual C++ Redistributable!\nPlease install VC++ 2015-2022 Redistributable", L"Error", MB_OK);
-        return 1;
+uint64_t GetLogLinesSince(uint64_t since, std::vector<std::wstring>& out) {
+    std::lock_guard<std::mutex> lock(logMutex);
+    uint64_t newCount = logSequence - since;
+    size_t take = (size_t)(std::min<uint64_t>)(newCount, logLines.size());
+    for (size_t i = logLines.size() - take; i < logLines.size(); ++i) {
+        out.push_back(logLines[i]);
     }
-    FreeLibrary(vcruntime);
-    
+    return logSequence;
+}
+
+// ===========================================================================
+// Classic console mode (GP2FFB.exe --console)
+// ===========================================================================
+
+static BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
+    // Closing the console window - let go of the wheel cleanly
+    Engine_Shutdown();
+    return FALSE;
+}
+
+static void AttachConsoleStreams() {
+    // The exe is a windowed app now, so make our own console window like before
+    AllocConsole();
+    FILE* f = nullptr;
+    freopen_s(&f, "CONOUT$", "w", stdout);
+    freopen_s(&f, "CONOUT$", "w", stderr);
+    freopen_s(&f, "CONIN$", "r", stdin);
+    std::ios::sync_with_stdio(true);
+    std::wcout.clear();
+    std::cout.clear();
+    std::wcerr.clear();
+    std::wcin.clear();
+    std::cin.clear();
+    SetConsoleTitleW(L"GP2 FFB");
+}
+
+static void WaitForKey() {
+    std::wcout << L"Press any key to exit..." << std::endl;
+    std::cin.get();
+}
+
+static int RunConsoleMode() {
+    AttachConsoleStreams();
+
     if (!IsRunningAsAdmin()) {
         std::wcout << L"===============================================" << std::endl;
         std::wcout << L"    GP2 FFB Program - Admin Rights Required" << std::endl;
@@ -964,19 +549,19 @@ int main() {
         std::wcin >> response;
 
         if (response == L'y' || response == L'Y') {
-            RestartAsAdmin();
+            RestartAsAdmin(L"--console");
             // If we get here, the restart failed
-            std::wcout << L"Press any key to exit..." << std::endl;
-            std::cin.get();
+            std::wcout << L"[ERROR] Failed to restart as administrator." << std::endl;
+            std::wcout << L"[ERROR] Please right-click the program and select 'Run as administrator'" << std::endl;
+            WaitForKey();
             return 1;
         }
         else {
             std::wcout << L"" << std::endl;
             std::wcout << L"Cannot continue without administrator privileges." << std::endl;
             std::wcout << L"Please restart the program as administrator." << std::endl;
-            std::wcout << L"Press any key to exit..." << std::endl;
             std::wcin.ignore();
-            std::wcin.get();
+            WaitForKey();
             return 1;
         }
     }
@@ -989,123 +574,62 @@ int main() {
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
 
-    //clear last log
-    std::wofstream clearLog("log.txt", std::ios::trunc);
-
-
     // Load FFB configuration file "ffb.ini"
-    if (!LoadFFBSettings(L"ffb.ini")) {
+    FFBSettings settings;
+    std::wstring iniPath = ResolveSettingsPath();
+    if (!LoadSettingsFile(iniPath, settings) || TrimCopy(settings.device).empty()) {
         LogMessage(L"[ERROR] Failed to load FFB settings from ffb.ini");
         LogMessage(L"[ERROR] Make sure ffb.ini exists and has proper format");
 
         // SHOW ERROR ON CONSOLE immediately
         std::wcout << L"[ERROR] Failed to load FFB settings from ffb.ini" << std::endl;
         std::wcout << L"[ERROR] Make sure ffb.ini exists and has proper format" << std::endl;
-        std::wcout << L"Press any key to exit..." << std::endl;
-        std::cin.get();
+        WaitForKey();
         return 1;
     }
 
+    // Start a fresh ffblog.txt if logging is turned on
+    enableLogFile = settings.log;
+    if (settings.log) std::wofstream clearLog("ffblog.txt", std::ios::trunc);
+
     LogMessage(L"[INFO] Successfully loaded FFB settings");
-    LogMessage(L"[INFO] Target device: " + targetDeviceName);
+    LogMessage(L"[INFO] Target device: " + settings.device);
 
-    // Initialize DirectInput device
-    // I don't really know how this works yet. It enabled "exclusive" mode on the device and calls it a "type 2" joystick.. OK!
-    if (!InitializeDevice()) {
-        LogMessage(L"[ERROR] Failed to initialize DirectInput or find device: " + targetDeviceName);
-        LogMessage(L"[ERROR] Available devices:");
+    // Start the force feedback engine (it opens the wheel on its own thread)
+    Engine_Start(GetConsoleWindow(), settings);
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
-        // List available devices to help user
-        ListAvailableDevices();
-
-        LogMessage(L"[ERROR] Check your ffb.ini file - device name must match exactly");
+    DeviceState ds = Engine_WaitForDevice(15000);
+    if (ds != DeviceState::Connected && ds != DeviceState::Busy) {
+        EngineStatus st = Engine_GetStatus();
 
         // SHOW ERROR ON CONSOLE immediately
-        std::wcout << L"[ERROR] Could not find controller: " << targetDeviceName << std::endl;
-        std::wcout << L"[ERROR] Available devices:" << std::endl;
+        std::wcout << L"[ERROR] Could not use controller: " << settings.device << std::endl;
+        std::wcout << L"[ERROR] " << st.deviceMessage << std::endl;
 
         // Show available devices on console too
         ShowAvailableDevicesOnConsole();
 
         std::wcout << L"[ERROR] Check your ffb.ini file - device name must match exactly" << std::endl;
-        std::wcout << L"Press any key to exit..." << std::endl;
-        std::cin.get();
+        Engine_Shutdown();
+        WaitForKey();
         return 1;
-    }
-
-    LogMessage(L"[INFO] Device found and initialized successfully");
-
-
-    // ONLY configure device if it was found successfully
-    HRESULT hr;
-    hr = matchedDevice->SetDataFormat(&c_dfDIJoystick2);
-    if (FAILED(hr)) {
-        LogMessage(L"[ERROR] Failed to set data format: 0x" + std::to_wstring(hr));
-        
-        std::wcout << L"[ERROR] Failed to set data format: 0x" << std::hex << hr << std::endl;
-        std::wcout << L"Press any key to exit..." << std::endl;
-        std::cin.get();
-        return 1;
-    }
-
-    hr = matchedDevice->SetCooperativeLevel(GetConsoleWindow(), DISCL_BACKGROUND | DISCL_EXCLUSIVE);
-    if (FAILED(hr)) {
-        LogMessage(L"[ERROR] Failed to set cooperative level: 0x" + std::to_wstring(hr));
-        LogMessage(L"[ERROR] Another application may be using the device exclusively");
-        
-        std::wcout << L"[ERROR] Failed to set cooperative level: 0x" << std::hex << hr << std::endl;
-        std::wcout << L"[ERROR] Another application may be using the device exclusively" << std::endl;
-        std::wcout << L"Press any key to exit..." << std::endl;
-        std::cin.get();
-        return 1;
-    }
-
-    hr = matchedDevice->Acquire();  
-    if (FAILED(hr)) {
-        LogMessage(L"[WARNING] Initial acquire failed: 0x" + std::to_wstring(hr) + L" (this is often normal)");
-    }
-    else {
-        LogMessage(L"[INFO] Device acquired successfully");
-    }
-
-    // Parse FFB effect toggles from config <- should all ffb types be enabled? Allows user to select if they dont like damper for instance
-    // Would be nice to add a % per effect in the future
-    enableRateLimit = (targetWeightEnabled == L"true" || targetWeightEnabled == L"True");
-    enableConstantForce = (targetConstantEnabled == L"true" || targetConstantEnabled == L"True");
-    enableWeightForce = (targetWeightEnabled == L"true" || targetWeightEnabled == L"True");
-    enableVibrationForce = (targetVibrationEnabled == L"true" || targetVibrationEnabled == L"True");
-    enableDamperEffect = (targetDamperEnabled == L"true" || targetDamperEnabled == L"True");
-    enableSpringEffect = (targetSpringEnabled == L"true" || targetSpringEnabled == L"True");
-
-    // Create FFB effects as needed
-    if (enableConstantForce) CreateConstantForceEffect(matchedDevice);
-    if (enableDamperEffect)  CreateDamperEffect(matchedDevice);
-    if (enableSpringEffect)  CreateSpringEffect(matchedDevice);
-    if (enableVibrationForce) {
-        CreatePeriodicVibrationEffect(matchedDevice, &periodicVibrationEffect);
     }
 
     // This is to control the max % for any of the FFB effects as specified in the ffb.ini
-    // Prevents broken wrists (hopefully)
-    double masterForceValue = std::stod(targetForceSetting);
-    double constantForceValue = std::stod(targetConstantScale);
-    double weightForceValue = std::stod(targetWeightScale);
-    double vibrationForceValue = std::stod(targetVibrationScale);
-    double damperForceValue = std::stod(targetDamperScale);
-
-    // Start telemetry processing!
-    std::thread processThread(ProcessLoop);
-    processThread.detach();
+    double masterForceValue = settings.force;
 
     // Now that we're doing everything we can display stuff!
-    // Main Display Loop - Set to 200ms? Probably fine
-    // Flickers a lot right now but perhaps moving to a GUI will solve that eventually
     while (true) {
         double currentTime = getPerformanceCounterTime();
 
         if (currentTime >= printTime) {
             // make sure we stay at most recent display update
             MoveCursorToLine(0);
+
+            // resizing the window brings the cursor back, so keep hiding it
+            CONSOLE_CURSOR_INFO ci = { 1, FALSE };
+            SetConsoleCursorInfo(GetStdHandle(STD_OUTPUT_HANDLE), &ci);
 
             //Trigger display
             {
@@ -1141,4 +665,55 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return 0;
+}
+
+// ===========================================================================
+// Where it all happens
+// ===========================================================================
+
+static bool HasArg(const wchar_t* cmdLine, const wchar_t* arg) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool found = false;
+    for (int i = 1; argv && i < argc; ++i) {
+        std::wstring a = ToLowerCopy(argv[i]);
+        while (!a.empty() && (a[0] == L'-' || a[0] == L'/')) a.erase(0, 1);
+        if (a == arg) found = true;
+    }
+    if (argv) LocalFree(argv);
+    return found;
+}
+
+int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdShow) {
+
+    HMODULE vcruntime = LoadLibrary(L"vcruntime140.dll");
+    if (!vcruntime) {
+        MessageBox(NULL,
+            L"This application requires Visual C++ Redistributable 2015-2022.\n\n"
+            L"Please download it from Microsoft's website or check the included installer.",
+            L"Missing Runtime", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    FreeLibrary(vcruntime);
+
+    if (HasArg(lpCmdLine, L"console")) {
+        return RunConsoleMode();
+    }
+
+    if (!IsRunningAsAdmin()) {
+        int r = MessageBoxW(NULL,
+            L"GP2 FFB needs administrator rights to read the game's memory "
+            L"and to take control of your wheel.\n\n"
+            L"Restart as administrator now?",
+            L"GP2 FFB", MB_YESNO | MB_ICONINFORMATION);
+        if (r == IDYES) {
+            RestartAsAdmin(lpCmdLine);
+            MessageBoxW(NULL,
+                L"Could not restart as administrator.\n\nPlease right-click the program and select 'Run as administrator'.",
+                L"GP2 FFB", MB_OK | MB_ICONWARNING);
+        }
+        // Carry on anyway - the window still works, the game connection may not
+    }
+
+    return RunGui(hInstance, nCmdShow);
 }

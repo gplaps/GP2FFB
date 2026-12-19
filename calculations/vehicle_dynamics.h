@@ -35,8 +35,12 @@ struct CalculatedVehicleDynamics {
 
     double frontLeftForce_N;
     double frontRightForce_N;
-    double frontLeftLong_N;
+    double frontLeftLong_N;      // from the slip ratio, used by the Classic force mode
     double frontRightLong_N;
+    double frontLeftRealLong_N;  // the actual braking / accelerating force, used by the ICR2 style and Modern force modes
+    double frontRightRealLong_N;
+    double frontLeftGripUsed;    // 0 = rolling straight, 1 = right at the limit, above 1 = past it and sliding
+    double frontRightGripUsed;
 };
 
 bool CalculateVehicleDynamics(const RawTelemetry& current, RawTelemetry& previous, bool& firstReading, CalculatedVehicleDynamics& out);

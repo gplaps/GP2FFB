@@ -6,6 +6,7 @@
 
 // === Standard Includes ===
 #include <string>
+#include <vector>
 
 // === Forward Declarations ===
 extern std::wstring targetDeviceName;
@@ -25,19 +26,33 @@ extern std::wstring targetWeightScale;
 extern std::wstring targetDamperEnabled;
 extern std::wstring targetDamperScale;
 extern std::wstring targetSpringEnabled;
+extern std::wstring targetTelemetryEnabled;
+extern std::wstring targetLogEnabled;
+extern std::wstring targetForceMode;
 
 
 
 extern IDirectInputDevice8* matchedDevice;
 extern LPDIRECTINPUT8 directInput;
+extern GUID matchedDeviceGuid;
+
+// A game controller as Windows reports it
+struct ControllerInfo {
+    std::wstring name;
+    GUID guid;
+    bool hasFFB = false;
+};
 
 // Include logging
 void LogMessage(const std::wstring& msg);
 void ListAvailableDevices();
 void ShowAvailableDevicesOnConsole();
 
+// Lists attached game controllers using the given DirectInput instance
+std::vector<ControllerInfo> EnumerateControllers(LPDIRECTINPUT8 di);
+
 // === FFB Setup Functions ===
 bool LoadFFBSettings(const std::wstring& filename);
-bool InitializeDevice();
+bool InitializeDevice(bool verbose = true);
 
 void UpdateGameDeviceID(int deviceID);

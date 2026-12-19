@@ -18,6 +18,29 @@
  // External logging function
 extern void LogMessage(const std::wstring& msg);
 
+static bool wasOnKerb = false;
+static bool effectStarted = false;
+
+bool IsPeriodicVibrationRunning() { return effectStarted; }
+
+void ResetPeriodicVibrationState() {
+    wasOnKerb = false;
+    effectStarted = false;
+}
+
+void StopPeriodicVibrationEffect(IDirectInputEffect* periodicVibrationEffect) {
+    if (periodicVibrationEffect && effectStarted) {
+        HRESULT hr = periodicVibrationEffect->Stop();
+        if (SUCCEEDED(hr)) {
+            LogMessage(L"[VIBRATION] Stopped periodic effect");
+        }
+        else {
+            LogMessage(L"[VIBRATION ERROR] Stop failed: 0x" + std::to_wstring(hr));
+        }
+    }
+    ResetPeriodicVibrationState();
+}
+
 void ApplyPeriodicVibrationEffect(const RawTelemetry& current,
     IDirectInputEffect* periodicVibrationEffect,
     bool enableVibrationForce,
@@ -50,9 +73,6 @@ void ApplyPeriodicVibrationEffect(const RawTelemetry& current,
         current.gp2_surfaceType_rf == 1 || current.gp2_surfaceType_rf == 2 ||
         current.gp2_surfaceType_lr == 1 || current.gp2_surfaceType_lr == 2 ||
         current.gp2_surfaceType_rr == 1 || current.gp2_surfaceType_rr == 2);
-
-    static bool wasOnKerb = false;
-    static bool effectStarted = false;
 
     if (onKerb && current.gp2_speedKmh > 5.0) {
         if (!wasOnKerb) {
@@ -92,6 +112,9 @@ void ApplyPeriodicVibrationEffect(const RawTelemetry& current,
         if (vibrationForceScale > 0.0 && calculatedMagnitude < 500) {
             finalMagnitude = static_cast<int>(500 * vibrationForceScale);
         }
+
+        // Master force covers the vibration too (x2 so it feels the same as it always did at 50% master)
+        finalMagnitude = static_cast<int>(finalMagnitude * masterForceScale * 2.0);
 
         // Only log detailed calculations every 5 seconds while on kerb
         if (debugCounter % 300 == 0) {
@@ -148,15 +171,7 @@ void ApplyPeriodicVibrationEffect(const RawTelemetry& current,
     else {
         // Stop vibration when off kerb
         if (wasOnKerb && effectStarted) {
-            HRESULT hr = periodicVibrationEffect->Stop();
-            if (SUCCEEDED(hr)) {
-                LogMessage(L"[VIBRATION] Stopped periodic effect");
-            }
-            else {
-                LogMessage(L"[VIBRATION ERROR] Stop failed: 0x" + std::to_wstring(hr));
-            }
-            effectStarted = false;
-            wasOnKerb = false;
+            StopPeriodicVibrationEffect(periodicVibrationEffect);
         }
     }
 }

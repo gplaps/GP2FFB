@@ -20,11 +20,23 @@ struct RawTelemetry {
     double gp2_slipAngleFront;
     double gp2_slipAngleRear;
 
+    double gp2_physicsHz; // how often the game updates this data (25.6, or 128 with the high frequency game logic option)
+
     float gp2_magLat_lf;
     float gp2_magLat_rf;
 
-    float gp2_magLong_lf;
+    float gp2_magLong_lf; // this is really how much the tire is slipping, not a force (always positive). Classic mode still uses it
     float gp2_magLong_rf;
+
+    float gp2_forceLong_lf; // the real braking / accelerating force of the tire. Braking is negative
+    float gp2_forceLong_rf;
+
+    float gp2_forceTotal_lf; // sideways and braking force together
+    float gp2_forceTotal_rf;
+    float gp2_forcePeak_lf; // the most force this tire could make right now
+    float gp2_forcePeak_rf;
+    bool gp2_pastPeak_lf; // the tire is past its peak and sliding
+    bool gp2_pastPeak_rf;
 
     double gp2_surfaceType_lf;
     double gp2_surfaceType_rf;
@@ -64,3 +76,7 @@ void LogMessage(const std::wstring& msg);
 
 // Returns true if data was read successfully
 bool ReadTelemetryData(RawTelemetry& out);
+
+// Is the game's shared memory open? / forget about it and look for the game again
+bool IsTelemetryConnected();
+void ResetTelemetryConnection();

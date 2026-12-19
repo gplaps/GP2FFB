@@ -3,6 +3,7 @@
 #include <ffb_setup.h>
 #include <telemetry_reader.h>
 #include <cmath>
+#include <cstdint>
 #include <algorithm>
 
 #ifndef M_PI
@@ -115,6 +116,14 @@ int getTurnDirection(int32_t lf, int32_t rf) {
     }
 }
 
+// How far along its grip curve a tire is: 0 = rolling straight, 1 = right at the limit, above 1 = past it and sliding.
+// GP2's tire force rises and falls like a sine with the peak at the limit, so this walks back along that sine.
+static double calculateGripUsed(double forceTotal, double forcePeak, bool pastPeak) {
+    if (forcePeak <= 0.0) return 0.0; // wheel is in the air
+    double grip = std::asin(std::clamp(forceTotal / forcePeak, 0.0, 1.0)) / (M_PI / 2.0);
+    return pastPeak ? 2.0 - grip : grip;
+}
+
 bool CalculateVehicleDynamics(const RawTelemetry& current, RawTelemetry& previous, bool& firstReading, CalculatedVehicleDynamics& out) {
     if (firstReading) {
         previous = current;
@@ -161,6 +170,10 @@ bool CalculateVehicleDynamics(const RawTelemetry& current, RawTelemetry& previou
     out.frontRightForce_N = convertTireForceToNewtons(out.force_rf);
     out.frontLeftLong_N = convertTireForceToNewtons(out.forceLong_lf);
     out.frontRightLong_N = convertTireForceToNewtons(out.forceLong_rf);
+    out.frontLeftRealLong_N = convertTireForceToNewtons(static_cast<int32_t>(current.gp2_forceLong_lf));
+    out.frontRightRealLong_N = convertTireForceToNewtons(static_cast<int32_t>(current.gp2_forceLong_rf));
+    out.frontLeftGripUsed = calculateGripUsed(current.gp2_forceTotal_lf, current.gp2_forcePeak_lf, current.gp2_pastPeak_lf);
+    out.frontRightGripUsed = calculateGripUsed(current.gp2_forceTotal_rf, current.gp2_forcePeak_rf, current.gp2_pastPeak_rf);
 
     
     // CALC 1
