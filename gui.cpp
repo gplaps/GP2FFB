@@ -598,10 +598,8 @@ static void CreateControls() {
     AddTooltip(IDC_BTN_RESCAN, L"Look for wheels again (use after plugging one in) and reconnect.");
     AddTooltip(IDC_COMBO_MODE, L"How the main force is calculated. You can switch while driving.\n\n"
         L"Classic: the original GP2FFB formula.\n\n"
-        L"ICR2 style: adds both front tires together like the Papy app does. Heavier around the center, "
-        L"doesn't pull the wrong way over kerbs, and braking uses the real tire force.\n\n"
-        L"Modern sim style: sends the steering torque like current sims do. The wheel goes light when the "
-        L"front tires reach their limit.");
+        L"New Feel: adds both front tires together like the ICR2 app does. Heavier around the center, "
+        L"doesn't pull the wrong way over kerbs, and braking uses the real tire force.");
     AddTooltip(IDC_SLIDER_FORCE, L"Master strength for every effect. PLEASE BE CAREFUL - start low.");
     AddTooltip(IDC_SLIDER_DEADZONE, L"Small forces below this are removed. 0 is off.");
     AddTooltip(IDC_CHK_CONSTANT, L"Main force: the load on the front tires through the wheel.");
